@@ -860,7 +860,7 @@ export class CronService {
   //  - tokens in CLAIM_REWARDS_DAILY_TOKENS are only claimed on the first 6h tick of the UTC day
   //  - skip if should_claim_rewards() is false (already claimed this epoch => tx would be a no-op)
   //  - claim only if unclaimed rewards >= MIN_REWARD_TO_FEE_RATIO x estimated fee,
-  //    unless the pair hasn't been claimed for FORCE_CLAIM_AFTER_SECONDS (on-chain last claimed epoch)
+  //    except on the weekly force run (FORCE_CLAIM_UTC_DAY, 00 UTC run), which claims everything due
   static readonly CLAIM_REWARDS_DAILY_TOKENS = [
     '0x4daa17763b286d1e59b97c283c0b8c949994c361e426a28f743c67bdfe9a32f', // tBTC
     '0x0593e034dda23eea82d2ba9a30960ed42cf4a01502cc2351dc9b9881f9931a68', // solvBTC
@@ -869,7 +869,7 @@ export class CronService {
     '0x036834a40984312f7f7de8d31e3f6305b325389eaeea5b1c0664b2fb936461a4', // LBTC (inactive)
   ];
   static readonly MIN_REWARD_TO_FEE_RATIO = 20; // fee <= 5% of rewards
-  static readonly FORCE_CLAIM_AFTER_SECONDS = 7 * 24 * 60 * 60;
+  static readonly FORCE_CLAIM_UTC_DAY = 0; // Sunday
 
   async _claimRewards(assetAddress: ContractAddr) {
     const tokenInfo = await getTokenInfoFromAddr(assetAddress);
@@ -886,9 +886,8 @@ export class CronService {
     }
 
     const unclaimedRewards = await this.delegatorService.getTotalUnclaimedRewards(assetAddress);
-    // Staleness comes from chain (registry's last claimed epoch), since run-once.ts starts a fresh process each hour
-    const { currentEpoch, epochDurationSeconds } = await this.validatorRegistryService.getStakingEpoch();
-    const forceAfterEpochs = Math.ceil(CronService.FORCE_CLAIM_AFTER_SECONDS / Math.max(epochDurationSeconds, 1));
+    const nowUtc = new Date();
+    const isForceRun = nowUtc.getUTCDay() === CronService.FORCE_CLAIM_UTC_DAY && nowUtc.getUTCHours() < 6;
     for (const reward of unclaimedRewards) {
       // reward.amount is unclaimed STRK rewards (18 decimals), for STRK and BTC pools alike
       const label = `${tokenInfo.symbol} validator ${reward.validatorAddress.address}: ${reward.amount.toFixed(2)} STRK unclaimed`;
@@ -906,16 +905,14 @@ export class CronService {
       const call = this.validatorRegistryService.getClaimRewardsCall(reward.validatorAddress, assetAddress);
       const estimate = await this.account.estimateInvokeFee([call]);
       const feeStrk = Number(estimate.overall_fee.toString()) / 1e18;
-      const lastEpoch = this.validatorRegistryService.getLastClaimEpoch(reward.validatorAddress, assetAddress);
-      const isStale = lastEpoch === undefined || currentEpoch - 1 - lastEpoch >= forceAfterEpochs;
-      if (reward.amount < feeStrk * CronService.MIN_REWARD_TO_FEE_RATIO && !isStale) {
+      if (reward.amount < feeStrk * CronService.MIN_REWARD_TO_FEE_RATIO && !isForceRun) {
         this.logger.log(
           `claimRewards: skip ${label} (< ${CronService.MIN_REWARD_TO_FEE_RATIO}x est. fee ${feeStrk.toFixed(2)} STRK)`
         );
         continue;
       }
 
-      this.logger.log(`claimRewards: claiming ${label}, est. fee ${feeStrk.toFixed(2)} STRK${isStale ? ' (forced, stale)' : ''}`);
+      this.logger.log(`claimRewards: claiming ${label}, est. fee ${feeStrk.toFixed(2)} STRK${isForceRun ? ' (weekly force run)' : ''}`);
       await this.validatorRegistryService.claimRewards(reward.validatorAddress, assetAddress);
       this.notifService.sendMessage(
         `Claimed rewards: ${label}, est. fee ${feeStrk.toFixed(2)} STRK`
