@@ -184,6 +184,23 @@ export class ValidatorRegistryService implements IValidatorRegistryService {
     await this.rpcWrapper.executeTransactions([call], `Claim rewards for validator: ${validatorAddress.address} and token: ${tokenAddress.address}`);
   }
 
+  // Last staking epoch whose rewards were claimed for (validator, token), as loaded on init
+  getLastClaimEpoch(validatorAddress: ContractAddr, tokenAddress: ContractAddr): number | undefined {
+    const validator = this.validators.find((v) => v.address.eqString(validatorAddress.address));
+    return validator?.supportedTokens.find((t) => t.tokenAddress.eqString(tokenAddress.address))?.lastEpoch;
+  }
+
+  // Current staking epoch and its duration in seconds, read from the staking contract
+  async getStakingEpoch(): Promise<{ currentEpoch: number; epochDurationSeconds: number }> {
+    const staking: any = await this.validatorRegistry.call("get_staking_contract", []);
+    const stakingAddress = '0x' + BigInt(staking.contract_address ?? staking).toString(16);
+    const provider: any = this.validatorRegistry.providerOrAccount;
+    const [epoch] = await provider.callContract({ contractAddress: stakingAddress, entrypoint: "get_current_epoch", calldata: [] });
+    // EpochInfo { epoch_duration: u32, length: u32, starting_block: u64, ... }
+    const [epochDuration] = await provider.callContract({ contractAddress: stakingAddress, entrypoint: "get_epoch_info", calldata: [] });
+    return { currentEpoch: Number(BigInt(epoch)), epochDurationSeconds: Number(BigInt(epochDuration)) };
+  }
+
   // false if rewards for (validator, token) were already claimed in the previous staking epoch.
   // claim_rewards_for_validator is a no-op in that case, so there is no point paying for a tx.
   async shouldClaimRewards(validatorAddress: ContractAddr, tokenAddress: ContractAddr): Promise<boolean> {
