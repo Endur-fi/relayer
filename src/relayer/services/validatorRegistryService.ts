@@ -175,9 +175,22 @@ export class ValidatorRegistryService implements IValidatorRegistryService {
     throw new Error(`No validator found for token: ${tokenAddress.address}`);
   }
 
+  getClaimRewardsCall(validatorAddress: ContractAddr, tokenAddress: ContractAddr) {
+    return this.validatorRegistry.populate("claim_rewards_for_validator", [validatorAddress.address, tokenAddress.address]);
+  }
+
   async claimRewards(validatorAddress: ContractAddr, tokenAddress: ContractAddr) {
-    const call = this.validatorRegistry.populate("claim_rewards_for_validator", [validatorAddress.address, tokenAddress.address]);
+    const call = this.getClaimRewardsCall(validatorAddress, tokenAddress);
     await this.rpcWrapper.executeTransactions([call], `Claim rewards for validator: ${validatorAddress.address} and token: ${tokenAddress.address}`);
+  }
+
+  // false if rewards for (validator, token) were already claimed in the previous staking epoch.
+  // claim_rewards_for_validator is a no-op in that case, so there is no point paying for a tx.
+  async shouldClaimRewards(validatorAddress: ContractAddr, tokenAddress: ContractAddr): Promise<boolean> {
+    const result = await this.rpcWrapper.aggregateViewCall<boolean>({
+      ...this.validatorRegistry.populate("should_claim_rewards", [validatorAddress.address, tokenAddress.address]), abi: ValidatorRegistryAbi
+    });
+    return Boolean(result);
   }
 
   async getUnassignedAmount(tokenAddress: ContractAddr) {
